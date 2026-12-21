@@ -13,7 +13,7 @@ sort: by_weight
 深度学习	shen du xue xi	80000
 大语言模型	da yu yan mo xing	70000
 大模型	da mo xing	90000
-生成式AI	sheng cheng shi AI	60000
+生成式AI	sheng cheng shi ai	60000
 元宇宙	yuan yu zhou	70000
 区块链	qu kuai lian	80000
 加密货币	jia mi huo bi	60000
@@ -30,7 +30,7 @@ sort: by_weight
 躺平	tang ping	90000
 摆烂	bai lan	80000
 精神内耗	jing shen nei hao	80000
-ChatGPT	ChatGPT	80000
+ChatGPT	chatgpt	80000
 文心一言	wen xin yi yan	60000
 通义千问	tong yi qian wen	60000
 深度学习框架	shen du xue xi kuang jia	50000
@@ -60,9 +60,8 @@ yyds	yyds	70000
 真香	zhen xiang	80000
 
 ##### 工作与职场
-KPI	KPI	80000
-OKR	OKR	60000
-996	996	70000
+KPI	kpi	80000
+OKR	okr	60000
 加班	jia ban	90000
 摸鱼	mo yu	80000
 背锅	bei guo	70000
