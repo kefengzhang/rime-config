@@ -6,6 +6,9 @@
 --     E（若字已删完且有拼音编码，退回编码状态显示拼音候选）
 --   - 上屏词来自拼音列表（如 zg → 中国）：逐字删完后退回 zg 候选
 --   - 上屏词来自联想列表（如 L(中国) → 人 / 期刊）：保持 L(中国) 列表
+--   - 联想面板第一个候选固定为空串，并把选中位置设为无效：
+--     仓的符号键盘不经过 Rime，直接顶字上屏（取候选第一项/上屏预览），
+--     空串 + 空预览可保证点 ? 等符号时只插入符号本身。
 
 local pred_restore = {
   words = nil,     -- 用于恢复的候选列表
@@ -53,12 +56,19 @@ local function panel_kind(ctx)
   return nil
 end
 
+local function suppress_auto_commit(ctx)
+  local seg = ctx.composition:back()
+  if seg then
+    seg.selected_index = -1
+  end
+end
+
 local function snapshot_words(seg)
   local words = {}
   if not seg or not seg.menu then return words end
   local menu = seg.menu
   local count = 0
-  local ok = pcall(function() return menu:prepare(10) end)
+  local ok = pcall(function() return menu:prepare(12) end)
   if ok then
     count = menu:candidate_count()
   else
@@ -88,7 +98,10 @@ local function restore_panel(ctx, grace_left)
   state.grace_left = grace_left or 0
   state.restoring = true
   push_restore_segment(ctx)
+  -- 清空 input 会触发引擎重新 Compose，TranslateSegments 会把
+  -- selected_index 重置为 0，因此必须在清空之后再抑制自动上屏
   ctx.input = ""
+  suppress_auto_commit(ctx)
   state.restoring = false
   state.panel = true
 end
@@ -130,6 +143,7 @@ local function on_update(ctx)
   end
   local kind = panel_kind(ctx)
   if kind then
+    suppress_auto_commit(ctx)
     state.panel = true
     state.in_commit = false
     return
@@ -292,5 +306,13 @@ function prediction_restore_translator(input, seg, env)
   if not words then return end
   for _, text in ipairs(words) do
     yield(Candidate(TAG_PREDICTION, seg.start, seg._end, text, ""))
+  end
+end
+
+-- 面板第一项固定输出空串：符号键盘顶字上屏时取到空串，避免上屏联想词
+function prediction_dummy_translator(input, seg, env)
+  if input ~= "" then return end
+  if seg:has_tag(TAG_PREDICTION) or seg:has_tag(TAG_RESTORE) then
+    yield(Candidate(TAG_PREDICTION, seg.start, seg._end, "", ""))
   end
 end
