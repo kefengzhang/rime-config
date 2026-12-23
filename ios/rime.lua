@@ -6,9 +6,11 @@
 --     E（若字已删完且有拼音编码，退回编码状态显示拼音候选）
 --   - 上屏词来自拼音列表（如 zg → 中国）：逐字删完后退回 zg 候选
 --   - 上屏词来自联想列表（如 L(中国) → 人 / 期刊）：保持 L(中国) 列表
---   - 联想面板第一个候选固定为空串，并把选中位置设为无效：
---     仓的符号键盘不经过 Rime，直接顶字上屏（取候选第一项/上屏预览），
---     空串 + 空预览可保证点 ? 等符号时只插入符号本身。
+--   - 联想面板第一个候选固定为零宽空格（U+200B）：
+--     仓的符号键盘不经过 Rime，但会取候选第一项/上屏预览做“顶字”上屏。
+--     空串会让仓跳过顶字分支、连 reset 也不做，Rime 就完全感知不到符号。
+--     零宽空格不可见，又能让仓照常先 reset 再插入符号，
+--     Rime 因此能知道“宿主文本已被符号改写”。
 --   - 仓插入符号时会先清空一次组合（reset）。提交之后、面板仍显示时
 --     再出现的清空说明宿主文本已被符号改写，此时作废撤销状态，
 --     避免删除符号时错误地弹回拼音编码。
@@ -28,6 +30,7 @@ local pred_restore = {
 local TAG_PREDICTION = "prediction"
 local TAG_RESTORE = "prediction_restore"
 local TAG_PLACEHOLDER = "placeholder"
+local DUMMY = "\u{200B}"
 local KEY_BACKSPACE = 0xff08
 local KEY_ESCAPE = 0xff1b
 local K_REJECTED = 0
@@ -61,13 +64,6 @@ local function panel_kind(ctx)
   return nil
 end
 
-local function suppress_auto_commit(ctx)
-  local seg = ctx.composition:back()
-  if seg then
-    seg.selected_index = -1
-  end
-end
-
 local function snapshot_words(seg)
   local words = {}
   if not seg or not seg.menu then return words end
@@ -81,7 +77,7 @@ local function snapshot_words(seg)
   end
   for i = 0, count - 1 do
     local cand = menu:get_candidate_at(i)
-    if cand and cand.text and cand.text ~= "" then
+    if cand and cand.text and cand.text ~= "" and cand.text ~= DUMMY then
       words[#words + 1] = cand.text
     end
   end
@@ -103,10 +99,7 @@ local function restore_panel(ctx, grace_left)
   state.grace_left = grace_left or 0
   state.restoring = true
   push_restore_segment(ctx)
-  -- 清空 input 会触发引擎重新 Compose，TranslateSegments 会把
-  -- selected_index 重置为 0，因此必须在清空之后再抑制自动上屏
   ctx.input = ""
-  suppress_auto_commit(ctx)
   state.restoring = false
   state.panel = true
 end
@@ -165,7 +158,6 @@ local function on_update(ctx)
   end
   local kind = panel_kind(ctx)
   if kind then
-    suppress_auto_commit(ctx)
     state.panel = true
     state.in_commit = false
     return
@@ -331,10 +323,11 @@ function prediction_restore_translator(input, seg, env)
   end
 end
 
--- 面板第一项固定输出空串：符号键盘顶字上屏时取到空串，避免上屏联想词
+-- 面板第一项固定输出零宽空格：符号键盘顶字上屏时只会插入它（不可见），
+-- 同时保证 preview 非空，仓才会执行 reset，让 Rime 感知到已插入符号
 function prediction_dummy_translator(input, seg, env)
   if input ~= "" then return end
   if seg:has_tag(TAG_PREDICTION) or seg:has_tag(TAG_RESTORE) then
-    yield(Candidate(TAG_PREDICTION, seg.start, seg._end, "", ""))
+    yield(Candidate(TAG_PREDICTION, seg.start, seg._end, DUMMY, ""))
   end
 end
