@@ -9,6 +9,9 @@
 --   - 联想面板第一个候选固定为空串，并把选中位置设为无效：
 --     仓的符号键盘不经过 Rime，直接顶字上屏（取候选第一项/上屏预览），
 --     空串 + 空预览可保证点 ? 等符号时只插入符号本身。
+--   - 仓插入符号时会先清空一次组合（reset）。提交之后、面板仍显示时
+--     再出现的清空说明宿主文本已被符号改写，此时作废撤销状态，
+--     避免删除符号时错误地弹回拼音编码。
 
 local pred_restore = {
   words = nil,     -- 用于恢复的候选列表
@@ -19,6 +22,7 @@ local pred_restore = {
   restoring = false,
   src_input = nil, -- 上屏前的那次编码（非联想词上屏时才有）
   remaining = 0,   -- 本次上屏内容还剩几个字没被删掉
+  settled = false, -- 上屏引起的那次 composition 清空是否已经处理过
 }
 
 local TAG_PREDICTION = "prediction"
@@ -39,6 +43,7 @@ local function clear_state()
   state.grace_left = 0
   state.src_input = nil
   state.remaining = 0
+  state.settled = false
 end
 
 local function text_len(text)
@@ -117,6 +122,7 @@ local function on_commit(ctx)
   state.remaining = n
   state.grace_left = 0
   state.panel = false
+  state.settled = false
   if cand and cand.type == TAG_PREDICTION then
     -- 联想词上屏：恢复来源联想面板的列表
     local words = snapshot_words(ctx.composition:back())
@@ -140,6 +146,22 @@ local function on_update(ctx)
   if ctx.input ~= "" then
     clear_state()
     return
+  end
+  if ctx.composition:empty() then
+    if not state.settled then
+      -- 上屏本身触发的那次清空：撤销状态仍然有效
+      state.settled = true
+    elseif state.panel and state.grace_left == 0 then
+      -- 提交之后又被客户端清空（如在联想面板上插入符号，
+      -- 仓会先 reset 再插入）：宿主文本已不再等于上屏内容，
+      -- 作废撤销状态，避免随后按删除时弹回拼音编码。
+      -- grace_left > 0 说明这次清空是删除按键过程中的回填，
+      -- 此时必须保留撤销状态。
+      state.remaining = 0
+      state.src_input = nil
+      state.pending = false
+      state.words = nil
+    end
   end
   local kind = panel_kind(ctx)
   if kind then
