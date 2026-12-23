@@ -1,0 +1,28 @@
+# clover.custom.yaml - 为四叶草拼音开启上屏联想（librime-predict）+ 删除联想词后恢复上次列表
+# 联想词库 predict.db = kenspc/rime-predict-zh 单字词头 + librime-predict 官方数据转简体的多字词头（混合库）
+
+patch:
+  "engine/processors":
+    - lua_processor@prediction_restore_processor
+    - predictor
+    - ascii_composer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  "engine/translators":
+    - predict_translator
+    - lua_translator@prediction_restore_translator
+    - punct_translator
+    - table_translator@custom_phrase
+    - script_translator
+  "switches/+":
+    - name: prediction
+      reset: 1
+      states: [ 关闭联想, 开启联想 ]
+  predictor:
+    db: predict.db
+    max_candidates: 10
+    max_iterations: 0
