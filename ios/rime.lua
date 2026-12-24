@@ -371,6 +371,7 @@ end
 
 local TAG_AI_PREDICTION = "ai_prediction"
 local AI_MAX_CANDIDATES = 10
+local AI_MAX_MERGED_CANDIDATES = 18
 local AI_MAX_LEARNED = 4
 local AI_MAX_LEARNED_ENTRIES = 16
 local AI_MAX_SCORE = 99
@@ -681,7 +682,8 @@ local function ai_on_update(ctx)
     return
   end
   local look = ai_lookup(s.hist)
-  if #look.learned == 0 and #look.base == 0 then
+  -- 仅基础短语表命中且原生预测未生成面板时才补建联想，避免覆盖 predict.db
+  if #look.base == 0 then
     s.pending = false
     return
   end
@@ -737,13 +739,9 @@ local function ai_predict_filter_func(input, env)
   local ctx = env.engine.context
   local seg = ctx.composition:back()
   local existing = {}
-  local existing_seen = {}
   for cand in input:iter() do
     local text = cand.text
-    if text and text ~= "" and not existing_seen[text] then
-      existing_seen[text] = true
-      existing[#existing + 1] = cand
-    end
+    if text and text ~= "" then existing[#existing + 1] = cand end
   end
   if not seg or seg:has_tag(TAG_AI_PREDICTION) then
     for _, c in ipairs(existing) do yield(c) end
@@ -761,36 +759,25 @@ local function ai_predict_filter_func(input, env)
   local function new_cand(text)
     return Candidate(TAG_PREDICTION, seg.start, seg._end, text, "")
   end
-  for i, item in ipairs(learned) do
-    if i > AI_MAX_LEARNED or #out >= AI_MAX_CANDIDATES then break end
-    if not seen[item.text] then
-      seen[item.text] = true
-      out[#out + 1] = new_cand(item.text)
-    end
+  local function add_cand(text, cand)
+    if not text or text == "" or seen[text] then return end
+    seen[text] = true
+    out[#out + 1] = cand or new_cand(text)
   end
-  local base_extra = 0
-  for _, text in ipairs(base) do
-    if not seen[text] and not existing_seen[text] then
-      base_extra = base_extra + 1
-    end
+  local function push_ai(text)
+    if #out >= AI_MAX_MERGED_CANDIDATES then return end
+    add_cand(text)
   end
-  local reserve = math.min(base_extra, 2)
-  local budget = AI_MAX_CANDIDATES - #out - reserve
-  if budget < 0 then budget = 0 end
+  -- 保留 predict.db 原生联想（完整且在前），AI 联想仅追加在后
   for _, c in ipairs(existing) do
-    if budget <= 0 or #out >= AI_MAX_CANDIDATES then break end
-    if not seen[c.text] then
-      seen[c.text] = true
-      out[#out + 1] = c
-      budget = budget - 1
-    end
+    add_cand(c.text, c)
+  end
+  for i, item in ipairs(learned) do
+    if i > AI_MAX_LEARNED then break end
+    push_ai(item.text)
   end
   for _, text in ipairs(base) do
-    if #out >= AI_MAX_CANDIDATES then break end
-    if not seen[text] then
-      seen[text] = true
-      out[#out + 1] = new_cand(text)
-    end
+    push_ai(text)
   end
   for _, c in ipairs(out) do yield(c) end
 end
