@@ -1,0 +1,56 @@
+name: Build iOS package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要更新的 Release tag"
+        required: true
+        default: "ios-v1.7.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build clover-ios.zip
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage"
+          cp THUOCL_*.dict.yaml "$stage"/
+          cp clover.base.dict.yaml clover.dict.yaml clover.key_bindings.yaml clover.phrase.dict.yaml clover.schema.yaml "$stage"/
+          cp custom_phrase.txt default.yaml essay.txt key_bindings.yaml sogou_new_words.dict.yaml symbols.yaml "$stage"/
+          cp -R cn_dicts opencc "$stage"/
+          cp ios/rime.lua ios/clover_ai_base.tsv ios/clover.custom.yaml ios/default.custom.yaml ios/predict.db "$stage"/
+          cd "$stage"
+          zip -r -X -q "$GITHUB_WORKSPACE/clover-ios.zip" .
+          cd "$GITHUB_WORKSPACE"
+          ls -lh clover-ios.zip
+          sha256sum clover-ios.zip
+
+      - name: Ensure release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --prerelease \
+              --notes "iOS 测试包（由 GitHub Actions 构建）"
+          fi
+
+      - name: Upload clover-ios.zip to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" clover-ios.zip --repo "$GITHUB_REPOSITORY" --clobber
