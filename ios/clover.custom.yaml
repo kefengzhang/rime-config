@@ -1,10 +1,12 @@
-# clover.custom.yaml - 为四叶草拼音开启上屏联想（librime-predict）+ 删除联想词后恢复上次列表
+# clover.custom.yaml - 为四叶草拼音开启上屏联想（librime-predict）+ 删除联想词后恢复上次列表 + 本地离线 AI 推荐
 # 联想词库 predict.db = kenspc/rime-predict-zh 单字词头 + librime-predict 官方数据转简体的多字词头（混合库）
+# AI 推荐：通用聊天短语表 clover_ai_base.tsv + 本地学习 clover_ai_learn.userdb，严格离线
 
 patch:
   "engine/processors":
     - lua_processor@prediction_restore_processor
     - predictor
+    - lua_processor@ai_recommend_processor
     - ascii_composer
     - key_binder
     - speller
@@ -15,9 +17,12 @@ patch:
   "engine/translators":
     - predict_translator
     - lua_translator@prediction_restore_translator
+    - lua_translator@ai_predict_translator
     - punct_translator
     - table_translator@custom_phrase
     - script_translator
+  "engine/filters/+":
+    - lua_filter@ai_predict_filter
   "switches/+":
     - name: prediction
       reset: 1

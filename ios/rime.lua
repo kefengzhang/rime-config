@@ -1,5 +1,6 @@
--- rime.lua (v1.6.0)
+-- rime.lua (v1.7.0)
 -- 联想词删除恢复：缓存选择联想词之前的候选列表，删除时恢复
+-- 本地离线 AI 推荐：通用聊天短语表 + 用户习惯学习（见文件末尾）
 -- 真机删除键会发 E,E,B,E，且仓会清空 composition，需要 update_notifier 回填
 
 local prediction_cache = {
@@ -285,6 +286,7 @@ local function prediction_restore_processor_func(key, env)
     if kind then
       if s.words then
         restore_panel(ctx, 4)
+        if clover_ai_note_delete then clover_ai_note_delete() end
         reset_predictor(env)
         return K_REJECTED
       end
@@ -292,6 +294,7 @@ local function prediction_restore_processor_func(key, env)
         if s.remaining > 0 then
           s.remaining = s.remaining - 1
         end
+        if clover_ai_note_delete then clover_ai_note_delete() end
         s.escape_stage = 2
         s.escape_time = now
         if s.remaining <= 0 then
@@ -312,6 +315,7 @@ local function prediction_restore_processor_func(key, env)
     end
     if s.words and s.escape_stage >= 2 then
       restore_panel(ctx, 4)
+      if clover_ai_note_delete then clover_ai_note_delete() end
       s.escape_time = now
       reset_predictor(env)
       return K_REJECTED
@@ -320,6 +324,7 @@ local function prediction_restore_processor_func(key, env)
       if s.remaining > 0 then
         s.remaining = s.remaining - 1
       end
+      if clover_ai_note_delete then clover_ai_note_delete() end
       s.escape_stage = 2
       s.escape_time = now
       reset_predictor(env)
@@ -358,3 +363,474 @@ function prediction_restore_translator(input, seg, env)
     yield(Candidate(TAG_PREDICTION, seg.start, seg._end, text, ""))
   end
 end
+
+-- ===== 本地离线 AI 推荐 =====
+-- 基础表：clover_ai_base.tsv（通用聊天短语，上下文 -> 下一个词/短语）
+-- 个人学习：本地 LevelDB clover_ai_learn.userdb（用户实际选择/输入补充词库）
+-- 严格离线：只读本地文件与本地数据库，不发任何网络请求。
+
+local TAG_AI_PREDICTION = "ai_prediction"
+local AI_MAX_CANDIDATES = 10
+local AI_MAX_LEARNED = 4
+local AI_MAX_LEARNED_ENTRIES = 16
+local AI_MAX_SCORE = 99
+
+local ai_state = {
+  base = nil,
+  base_loaded = false,
+  db = nil,
+  db_checked = false,
+  learn = {},
+  learn_keys = 0,
+  hist = {},
+  pending = false,
+  creating = false,
+}
+
+local function ai_trim(s)
+  if not s then return "" end
+  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function ai_is_cjk_text(text)
+  if not text or text == "" then return false end
+  local n = text_len(text)
+  if n < 1 or n > 8 then return false end
+  local ok, res = pcall(function()
+    for _, cp in utf8.codes(text) do
+      if cp < 0x3400 or (cp > 0x4DBF and cp < 0x4E00) or cp > 0x9FFF then
+        return false
+      end
+    end
+    return true
+  end)
+  return ok and res == true
+end
+
+local function ai_data_dirs()
+  local dirs = {}
+  local seen = {}
+  if rime_api then
+    for _, fn in ipairs({ "get_user_data_dir", "get_shared_data_dir", "get_staging_dir" }) do
+      local f = rime_api[fn]
+      if f then
+        local ok, d = pcall(f)
+        if ok and type(d) == "string" and d ~= "" and not seen[d] then
+          seen[d] = true
+          dirs[#dirs + 1] = d
+        end
+      end
+    end
+  end
+  return dirs
+end
+
+local function ai_read_lines(path)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local lines = {}
+  for line in f:lines() do
+    lines[#lines + 1] = line:gsub("\r$", "")
+  end
+  f:close()
+  return lines
+end
+
+local function ai_load_base()
+  if ai_state.base_loaded then return end
+  ai_state.base_loaded = true
+  local base = {}
+  ai_state.base = base
+  local lines = nil
+  for _, dir in ipairs(ai_data_dirs()) do
+    lines = ai_read_lines(dir .. "/clover_ai_base.tsv")
+    if lines then break end
+  end
+  if not lines then return end
+  for _, line in ipairs(lines) do
+    if line ~= "" and line:sub(1, 1) ~= "#" then
+      local fields = {}
+      for part in (line .. "\t"):gmatch("([^\t]*)\t") do
+        fields[#fields + 1] = part
+      end
+      local ctx = ai_trim(fields[1])
+      if ctx ~= "" then
+        local list = base[ctx]
+        if not list then
+          list = {}
+          base[ctx] = list
+        end
+        for i = 2, #fields do
+          local cand = ai_trim(fields[i])
+          if cand ~= "" then
+            local dup = false
+            for _, e in ipairs(list) do
+              if e == cand then dup = true; break end
+            end
+            if not dup and #list < AI_MAX_CANDIDATES then
+              list[#list + 1] = cand
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function ai_open_db()
+  if ai_state.db_checked then return ai_state.db end
+  ai_state.db_checked = true
+  local ok, db = pcall(LevelDb, "clover_ai_learn")
+  if ok and db then
+    local ok2, opened = pcall(function() return db:open() end)
+    if ok2 and opened then
+      ai_state.db = db
+    end
+  end
+  return ai_state.db
+end
+
+local function ai_decode_learn(value)
+  local map = {}
+  if not value or value == "" then return map end
+  for line in value:gmatch("[^\n]+") do
+    local text, score = line:match("^([^\t]+)\t(%d+)$")
+    if text and score then map[text] = tonumber(score) end
+  end
+  return map
+end
+
+local function ai_encode_learn(map)
+  local entries = {}
+  for text, score in pairs(map) do
+    if score and score > 0 then
+      entries[#entries + 1] = { text = text, score = score }
+    end
+  end
+  table.sort(entries, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.text < b.text
+  end)
+  local parts = {}
+  for i = 1, math.min(#entries, AI_MAX_LEARNED_ENTRIES) do
+    local e = entries[i]
+    parts[#parts + 1] = e.text .. "\t" .. tostring(e.score)
+  end
+  return table.concat(parts, "\n")
+end
+
+local function ai_get_learn(key)
+  local cached = ai_state.learn[key]
+  if cached then return cached end
+  if ai_state.learn_keys >= 512 then
+    ai_state.learn = {}
+    ai_state.learn_keys = 0
+  end
+  local map = {}
+  local db = ai_open_db()
+  if db then
+    local ok, value = pcall(function() return db:fetch(key) end)
+    if ok and value then map = ai_decode_learn(value) end
+  end
+  ai_state.learn[key] = map
+  ai_state.learn_keys = ai_state.learn_keys + 1
+  return map
+end
+
+local function ai_record(key, text, delta)
+  local map = ai_get_learn(key)
+  local score = (map[text] or 0) + delta
+  if score > AI_MAX_SCORE then score = AI_MAX_SCORE end
+  map[text] = score
+  local encoded = ai_encode_learn(map)
+  map = ai_decode_learn(encoded)
+  ai_state.learn[key] = map
+  local db = ai_open_db()
+  if db then
+    pcall(function() db:update(key, encoded) end)
+  end
+end
+
+local function ai_context_keys(hist)
+  local keys = {}
+  local n = #hist
+  if n >= 2 then keys[#keys + 1] = hist[n - 1] .. hist[n] end
+  if n >= 1 then keys[#keys + 1] = hist[n] end
+  return keys
+end
+
+local function ai_lookup(hist)
+  ai_load_base()
+  local base = ai_state.base or {}
+  local keys = ai_context_keys(hist or ai_state.hist)
+  local learned_scores = {}
+  local base_list = {}
+  local base_seen = {}
+  for ki, key in ipairs(keys) do
+    local map = ai_get_learn(key)
+    local bonus = (ki == 1 and #keys > 1) and 1 or 0
+    for text, score in pairs(map) do
+      learned_scores[text] = (learned_scores[text] or 0) + score + bonus
+    end
+    local list = base[key]
+    if list then
+      for _, text in ipairs(list) do
+        if not base_seen[text] then
+          base_seen[text] = true
+          base_list[#base_list + 1] = text
+        end
+      end
+    end
+  end
+  local learned = {}
+  for text, score in pairs(learned_scores) do
+    learned[#learned + 1] = { text = text, score = score }
+  end
+  table.sort(learned, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.text < b.text
+  end)
+  return { learned = learned, base = base_list }
+end
+
+local function ai_hist_for(ctx)
+  if #ai_state.hist > 0 then return ai_state.hist end
+  local hist = {}
+  local ok, back = pcall(function() return ctx.commit_history:back() end)
+  if ok and back and ai_is_cjk_text(back.text) then
+    hist[1] = back.text
+  end
+  return hist
+end
+
+-- 删除已上屏文字时同步上下文（由 prediction_restore 的删除分支调用）
+function clover_ai_note_delete()
+  local hist = ai_state.hist
+  local n = #hist
+  if n == 0 then return end
+  local last = hist[n]
+  local len = text_len(last)
+  if len <= 1 then
+    hist[n] = nil
+  else
+    local ok, pos = pcall(function() return utf8.offset(last, len) end)
+    if ok and pos and pos > 1 then
+      hist[n] = last:sub(1, pos - 1)
+    else
+      hist[n] = nil
+    end
+  end
+end
+
+local function ai_on_commit(ctx)
+  local s = ai_state
+  local seg = ctx.composition:back()
+  local from_restore = seg and seg:has_tag(TAG_RESTORE) or false
+  local cand = ctx:get_selected_candidate()
+  local text = ctx:get_commit_text()
+  if (not text or text == "") and cand then text = cand.text end
+  text = text or ""
+  local ctype = (cand and cand.type) or "raw"
+  if ctype == "punct" or ctype == "raw" or ctype == "thru" then
+    s.hist = {}
+    s.pending = false
+    return
+  end
+  if not ai_is_cjk_text(text) then
+    s.hist = {}
+    s.pending = false
+    return
+  end
+  if not from_restore then
+    local keys = ai_context_keys(s.hist)
+    local delta = (ctype == TAG_PREDICTION) and 2 or 1
+    for _, key in ipairs(keys) do
+      ai_record(key, text, delta)
+    end
+  end
+  -- 恢复面板再次选词不重复学习，但宿主文本已重新出现，需要同步上下文
+  if #s.hist >= 2 then
+    s.hist = { s.hist[#s.hist], text }
+  else
+    s.hist[#s.hist + 1] = text
+  end
+  s.pending = true
+end
+
+local function ai_on_update(ctx)
+  local s = ai_state
+  if s.creating then return end
+  if ctx.input ~= "" then
+    s.pending = false
+    return
+  end
+  if not s.pending then return end
+  if not ctx:get_option("prediction") then
+    s.pending = false
+    return
+  end
+  local seg = ctx.composition:back()
+  if seg then
+    if seg:has_tag(TAG_PREDICTION) or seg:has_tag(TAG_RESTORE) then
+      s.pending = false
+    end
+    return
+  end
+  if #s.hist == 0 then
+    s.pending = false
+    return
+  end
+  local look = ai_lookup(s.hist)
+  if #look.learned == 0 and #look.base == 0 then
+    s.pending = false
+    return
+  end
+  s.pending = false
+  s.creating = true
+  local comp = ctx.composition
+  local seg2 = Segment(0, 0)
+  seg2.tags = {
+    [TAG_PLACEHOLDER] = true,
+    [TAG_PREDICTION] = true,
+    [TAG_AI_PREDICTION] = true,
+  }
+  comp:push_back(seg2)
+  ctx.input = ""
+  s.creating = false
+end
+
+local function ai_ranked_candidates(hist)
+  local look = ai_lookup(hist)
+  local out = {}
+  local seen = {}
+  local function push(text)
+    if text and text ~= "" and not seen[text] and #out < AI_MAX_CANDIDATES then
+      seen[text] = true
+      out[#out + 1] = text
+    end
+  end
+  for i, item in ipairs(look.learned) do
+    if i > AI_MAX_LEARNED then break end
+    push(item.text)
+  end
+  for _, text in ipairs(look.base) do
+    push(text)
+  end
+  return out
+end
+
+function ai_predict_translator(input, seg, env)
+  if input ~= "" then return end
+  if not seg:has_tag(TAG_AI_PREDICTION) then return end
+  local ctx = env.engine.context
+  local list = ai_ranked_candidates(ai_hist_for(ctx))
+  for _, text in ipairs(list) do
+    yield(Candidate(TAG_PREDICTION, seg.start, seg._end, text, ""))
+  end
+end
+
+local function ai_predict_tags_match(seg, env)
+  return seg and seg:has_tag(TAG_PREDICTION)
+end
+
+local function ai_predict_filter_func(input, env)
+  local ctx = env.engine.context
+  local seg = ctx.composition:back()
+  local existing = {}
+  local existing_seen = {}
+  for cand in input:iter() do
+    local text = cand.text
+    if text and text ~= "" and not existing_seen[text] then
+      existing_seen[text] = true
+      existing[#existing + 1] = cand
+    end
+  end
+  if not seg or seg:has_tag(TAG_AI_PREDICTION) then
+    for _, c in ipairs(existing) do yield(c) end
+    return
+  end
+  local look = ai_lookup(ai_hist_for(ctx))
+  local learned = look.learned
+  local base = look.base
+  if #learned == 0 and #base == 0 then
+    for _, c in ipairs(existing) do yield(c) end
+    return
+  end
+  local out = {}
+  local seen = {}
+  local function new_cand(text)
+    return Candidate(TAG_PREDICTION, seg.start, seg._end, text, "")
+  end
+  for i, item in ipairs(learned) do
+    if i > AI_MAX_LEARNED or #out >= AI_MAX_CANDIDATES then break end
+    if not seen[item.text] then
+      seen[item.text] = true
+      out[#out + 1] = new_cand(item.text)
+    end
+  end
+  local base_extra = 0
+  for _, text in ipairs(base) do
+    if not seen[text] and not existing_seen[text] then
+      base_extra = base_extra + 1
+    end
+  end
+  local reserve = math.min(base_extra, 2)
+  local budget = AI_MAX_CANDIDATES - #out - reserve
+  if budget < 0 then budget = 0 end
+  for _, c in ipairs(existing) do
+    if budget <= 0 or #out >= AI_MAX_CANDIDATES then break end
+    if not seen[c.text] then
+      seen[c.text] = true
+      out[#out + 1] = c
+      budget = budget - 1
+    end
+  end
+  for _, text in ipairs(base) do
+    if #out >= AI_MAX_CANDIDATES then break end
+    if not seen[text] then
+      seen[text] = true
+      out[#out + 1] = new_cand(text)
+    end
+  end
+  for _, c in ipairs(out) do yield(c) end
+end
+
+ai_predict_filter = {
+  func = ai_predict_filter_func,
+  tags_match = ai_predict_tags_match,
+}
+
+local function ai_recommend_init(env)
+  local ctx = env.engine.context
+  ai_state.hist = {}
+  ai_state.pending = false
+  ai_state.creating = false
+  env.ai_commit_conn = ctx.commit_notifier:connect(function(c) ai_on_commit(c) end)
+  env.ai_update_conn = ctx.update_notifier:connect(function(c) ai_on_update(c) end)
+end
+
+local function ai_recommend_fini(env)
+  if env.ai_commit_conn then
+    env.ai_commit_conn:disconnect()
+    env.ai_commit_conn = nil
+  end
+  if env.ai_update_conn then
+    env.ai_update_conn:disconnect()
+    env.ai_update_conn = nil
+  end
+  if ai_state.db then
+    pcall(function() ai_state.db:close() end)
+    ai_state.db = nil
+    ai_state.db_checked = false
+  end
+  ai_state.hist = {}
+  ai_state.pending = false
+  ai_state.creating = false
+end
+
+ai_recommend_processor = {
+  init = ai_recommend_init,
+  fini = ai_recommend_fini,
+  func = function(key, env) return K_NOOP end,
+}
+
