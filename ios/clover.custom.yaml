@@ -13,7 +13,6 @@ patch:
     - navigator
     - express_editor
   "engine/translators":
-    - lua_translator@prediction_dummy_translator
     - predict_translator
     - lua_translator@prediction_restore_translator
     - punct_translator
