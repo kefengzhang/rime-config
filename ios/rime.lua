@@ -370,11 +370,11 @@ end
 -- 严格离线：只读本地文件与本地数据库，不发任何网络请求。
 
 local TAG_AI_PREDICTION = "ai_prediction"
-local AI_MAX_CANDIDATES = 10
-local AI_MAX_MERGED_CANDIDATES = 18
-local AI_MAX_LEARNED = 4
+local AI_MAX_CANDIDATES = 50
+local AI_MAX_LEARNED = 16
 local AI_MAX_LEARNED_ENTRIES = 16
 local AI_MAX_SCORE = 99
+local AI_AGREE_BONUS = 5
 
 local ai_state = {
   base = nil,
@@ -701,22 +701,71 @@ local function ai_on_update(ctx)
   s.creating = false
 end
 
+local function ai_native_score(rank)
+  return 100 * (0.9 ^ (rank - 1))
+end
+
+local function ai_base_score(rank)
+  return 85 * (0.92 ^ (rank - 1))
+end
+
+local function ai_learned_score(score)
+  local s = 60 + (tonumber(score) or 0) * 10
+  if s > 100 then s = 100 end
+  return s
+end
+
+local function ai_add_scored(pool, order, text, score, cand)
+  if not text or text == "" then return end
+  local e = pool[text]
+  if not e then
+    order[#order + 1] = text
+    pool[text] = {
+      text = text,
+      score = score,
+      sources = 1,
+      order = #order,
+      cand = cand,
+    }
+  else
+    e.sources = e.sources + 1
+    if score > e.score then e.score = score end
+    if not e.cand and cand then e.cand = cand end
+  end
+end
+
+local function ai_sort_scored(pool, order, limit)
+  local list = {}
+  for _, text in ipairs(order) do
+    local e = pool[text]
+    local total = e.score
+    if e.sources >= 2 then total = total + AI_AGREE_BONUS end
+    list[#list + 1] = { text = text, cand = e.cand, score = total, order = e.order }
+  end
+  table.sort(list, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.order < b.order
+  end)
+  if limit and #list > limit then
+    for i = #list, limit + 1, -1 do list[i] = nil end
+  end
+  return list
+end
+
 local function ai_ranked_candidates(hist)
   local look = ai_lookup(hist)
-  local out = {}
-  local seen = {}
-  local function push(text)
-    if text and text ~= "" and not seen[text] and #out < AI_MAX_CANDIDATES then
-      seen[text] = true
-      out[#out + 1] = text
-    end
-  end
+  local pool = {}
+  local order = {}
   for i, item in ipairs(look.learned) do
     if i > AI_MAX_LEARNED then break end
-    push(item.text)
+    ai_add_scored(pool, order, item.text, ai_learned_score(item.score), nil)
   end
-  for _, text in ipairs(look.base) do
-    push(text)
+  for i, text in ipairs(look.base) do
+    ai_add_scored(pool, order, text, ai_base_score(i), nil)
+  end
+  local out = {}
+  for _, e in ipairs(ai_sort_scored(pool, order, AI_MAX_CANDIDATES)) do
+    out[#out + 1] = e.text
   end
   return out
 end
@@ -739,9 +788,13 @@ local function ai_predict_filter_func(input, env)
   local ctx = env.engine.context
   local seg = ctx.composition:back()
   local existing = {}
+  local existing_seen = {}
   for cand in input:iter() do
     local text = cand.text
-    if text and text ~= "" then existing[#existing + 1] = cand end
+    if text and text ~= "" and not existing_seen[text] then
+      existing_seen[text] = true
+      existing[#existing + 1] = cand
+    end
   end
   if not seg or seg:has_tag(TAG_AI_PREDICTION) then
     for _, c in ipairs(existing) do yield(c) end
@@ -754,32 +807,21 @@ local function ai_predict_filter_func(input, env)
     for _, c in ipairs(existing) do yield(c) end
     return
   end
-  local out = {}
-  local seen = {}
-  local function new_cand(text)
-    return Candidate(TAG_PREDICTION, seg.start, seg._end, text, "")
-  end
-  local function add_cand(text, cand)
-    if not text or text == "" or seen[text] then return end
-    seen[text] = true
-    out[#out + 1] = cand or new_cand(text)
-  end
-  local function push_ai(text)
-    if #out >= AI_MAX_MERGED_CANDIDATES then return end
-    add_cand(text)
-  end
-  -- 保留 predict.db 原生联想（完整且在前），AI 联想仅追加在后
-  for _, c in ipairs(existing) do
-    add_cand(c.text, c)
+  local pool = {}
+  local order = {}
+  for i, c in ipairs(existing) do
+    ai_add_scored(pool, order, c.text, ai_native_score(i), c)
   end
   for i, item in ipairs(learned) do
     if i > AI_MAX_LEARNED then break end
-    push_ai(item.text)
+    ai_add_scored(pool, order, item.text, ai_learned_score(item.score), nil)
   end
-  for _, text in ipairs(base) do
-    push_ai(text)
+  for i, text in ipairs(base) do
+    ai_add_scored(pool, order, text, ai_base_score(i), nil)
   end
-  for _, c in ipairs(out) do yield(c) end
+  for _, e in ipairs(ai_sort_scored(pool, order, AI_MAX_CANDIDATES)) do
+    yield(e.cand or Candidate(TAG_PREDICTION, seg.start, seg._end, e.text, ""))
+  end
 end
 
 ai_predict_filter = {

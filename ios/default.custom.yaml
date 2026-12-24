@@ -1,8 +1,8 @@
 # default.custom.yaml - patches default.yaml（仓输入法 iOS 方案包）
 
 patch:
-  "menu/page_size": 10
-  # 不设置 alternative_select_keys，让 Rime 用 alternative_select_labels 显示圆圈数字
+  "menu/page_size": 50
+  # 50 个候选与 page_size 对齐；前 10 个显示圆圈数字，其余留空
   # 默认数字键 1~9、0 选字
   "menu/alternative_select_labels":
     - "①"
@@ -15,5 +15,45 @@ patch:
     - "⑧"
     - "⑨"
     - "⓪"
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
+    - ""
   schema_list:
     - schema: clover

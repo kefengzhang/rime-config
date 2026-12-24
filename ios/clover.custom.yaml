@@ -29,5 +29,5 @@ patch:
       states: [ 关闭联想, 开启联想 ]
   predictor:
     db: predict.db
-    max_candidates: 10
+    max_candidates: 50
     max_iterations: 0
