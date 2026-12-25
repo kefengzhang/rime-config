@@ -50,22 +50,7 @@
 
 - v1.8.0 的“离线 AI”是**本地短语表 + 统计学习**，不是大模型/神经网络，不需要联网。
 - 联想接通后的候选栏由仓输入法控制：原生/AI 联想面板右侧显示的是预测关闭按钮 `X`，不是普通候选栏的展开箭头；在候选行下滑即可展开更多候选。
-- 当前四叶草 iOS 方案未启用 `librime-octagram` 的万象语法模型（`*.gram`）；不需要下载 366MB 的 `.gram` 文件，删除方法见下方“常见问题”。
-
-### 发布工作流
-
-- 工作流：`.github/workflows/release-ios.yml`，仅手动触发（`workflow_dispatch`）时构建，不会在普通 push 时自动发布。
-- 输入 `tag`（如 `ios-v1.8.0`）和 `prerelease`；新建 Release 默认标记预发布，正式发布需在 GitHub Release 页面确认 / 取消 prerelease。
-- 构建前会校验 Lua 语法、联想 TSV 格式、上下文/行内候选去重、必需文件；构建后执行 `unzip -t` 并生成 `clover-ios.zip.sha256` 一并上传。
-
-### 常见问题
-
-**如何删除已下载的万象语法模型？**
-
-1. 仓输入法 App → **设置 → 文件管理 → 应用文件 → Rime**，找到 `wanxiang-lts-zh-hans.gram`（或其它 `.gram`），左滑删除。
-2. 返回 **设置 → RIME → 重新部署**，应用目录会覆盖同步到键盘目录。
-3. 如开启 iCloud 同步，再到 **文件管理 → iCloud文件 → RIME/Rime** 删除同名 `.gram`，否则下次部署可能从 iCloud 复制回来。
-4. **输入方案设置 → 下载语法模型** 列表里左滑删除只删下载列表条目，不会删除已落盘的 `.gram` 文件。
+- 当前四叶草 iOS 方案未启用 `librime-octagram` 的万象语法模型（`*.gram`）；不需要下载 366MB 的 `.gram` 文件。
 
 ## ✨ 核心特性（macOS 鼠须管）
 
