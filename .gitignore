@@ -23,3 +23,8 @@ MANIFEST-*
 
 # 临时和缓存文件
 .DS_Store
+
+# 临时/测试文件
+/1
+/clover-ios.zip
+/clover-ios.zip.sha256

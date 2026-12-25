@@ -1,6 +1,7 @@
 # clover.custom.yaml - 为四叶草拼音开启上屏联想（librime-predict）+ 删除联想词后恢复上次列表 + 本地离线 AI 推荐
 # 联想词库 predict.db = kenspc/rime-predict-zh 单字词头 + librime-predict 官方数据转简体的多字词头（混合库）
-# AI 推荐：通用聊天短语表 clover_ai_base.tsv + 本地学习 clover_ai_learn.userdb，严格离线
+# AI 推荐：通用聊天短语表 clover_ai_base.tsv + 用户自定义 clover_ai_user.tsv + 本地学习 clover_ai_learn.userdb，严格离线
+# 开关：prediction 控制原生 predict.db 联想；ai_prediction 控制离线 AI 补充，可独立开关
 
 patch:
   "engine/processors":
@@ -26,7 +27,10 @@ patch:
   "switches/+":
     - name: prediction
       reset: 1
-      states: [ 关闭联想, 开启联想 ]
+      states: [ 关闭原生联想, 开启原生联想 ]
+    - name: ai_prediction
+      reset: 1
+      states: [ 关闭AI补充, 开启AI补充 ]
   predictor:
     db: predict.db
     max_candidates: 50

@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要更新的 Release tag"
+        description: "要更新/创建的 Release tag（例如 ios-v1.8.0）"
         required: true
-        default: "ios-v1.7.0"
+        default: "ios-v1.8.0"
+      prerelease:
+        description: "新建 Release 时是否标记为预发布"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -18,7 +23,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install Lua for syntax validation
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+
+      - name: Validate source package
+        run: python3 scripts/validate_ios_package.py
+
       - name: Build clover-ios.zip
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/stage"
@@ -27,30 +43,40 @@ jobs:
           cp clover.base.dict.yaml clover.dict.yaml clover.key_bindings.yaml clover.phrase.dict.yaml clover.schema.yaml "$stage"/
           cp custom_phrase.txt default.yaml essay.txt key_bindings.yaml sogou_new_words.dict.yaml symbols.yaml "$stage"/
           cp -R cn_dicts opencc "$stage"/
-          cp ios/rime.lua ios/clover_ai_base.tsv ios/clover.custom.yaml ios/default.custom.yaml ios/predict.db "$stage"/
-          cd "$stage"
-          zip -r -X -q "$GITHUB_WORKSPACE/clover-ios.zip" .
-          cd "$GITHUB_WORKSPACE"
-          ls -lh clover-ios.zip
-          sha256sum clover-ios.zip
+          cp ios/rime.lua ios/clover_ai_base.tsv ios/clover_ai_user.example.tsv ios/clover.custom.yaml ios/default.custom.yaml ios/predict.db "$stage"/
+          cat > "$stage/build-info.txt" <<EOF
+          version=$TAG
+          tag=$TAG
+          commit=$(git rev-parse HEAD)
+          built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          workflow_run=${GITHUB_RUN_ID}
+          EOF
+          python3 scripts/validate_ios_package.py --stage "$stage"
+          (cd "$stage" && zip -r -X -q "$GITHUB_WORKSPACE/clover-ios.zip" .)
+          unzip -t clover-ios.zip >/dev/null
+          sha256sum clover-ios.zip > clover-ios.zip.sha256
+          ls -lh clover-ios.zip clover-ios.zip.sha256
+          cat clover-ios.zip.sha256
 
       - name: Ensure release exists
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TAG" \
-              --prerelease \
-              --notes "iOS 测试包（由 GitHub Actions 构建）"
+            args=(release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "iOS 方案包（由 GitHub Actions 构建）")
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
           fi
 
-      - name: Upload clover-ios.zip to release
+      - name: Upload artifacts to release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" clover-ios.zip --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" clover-ios.zip clover-ios.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
