@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要更新/创建的 Release tag（例如 ios-v1.8.0）"
+        description: "要更新/创建的 Release tag（例如 ios-v1.8.1）"
         required: true
-        default: "ios-v1.8.0"
+        default: "ios-v1.8.1"
       prerelease:
         description: "新建 Release 时是否标记为预发布"
         required: false
