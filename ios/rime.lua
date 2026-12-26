@@ -13,6 +13,7 @@ local prediction_cache = {
   escape_time = 0,  -- 上一次删除序列按键的毫秒时间戳
   src_input = nil,  -- 拼音词上屏前的编码，删完后恢复候选
   remaining = 0,    -- 拼音词上屏内容还剩几个字没被删掉
+  commit_time = 0,  -- 最近一次上屏时间，删除恢复只在上屏后 1 秒内生效
   bypass = false,
 }
 
@@ -27,6 +28,7 @@ local K_REJECTED = 0
 local K_ACCEPTED = 1
 local K_NOOP = 2
 local BURST_MS = 150
+local RESTORE_WINDOW_MS = 1000
 local PREDICTION_SNAPSHOT_MAX = 50
 
 local function now_ms()
@@ -54,6 +56,24 @@ local function clear_state()
   s.escape_time = 0
   s.src_input = nil
   s.remaining = 0
+  s.commit_time = 0
+end
+
+local function restore_fresh(now)
+  local s = prediction_cache
+  if s.commit_time <= 0 or now <= 0 then return true end
+  return (now - s.commit_time) <= RESTORE_WINDOW_MS
+end
+
+local function expire_restore(now)
+  local s = prediction_cache
+  if (s.words ~= nil or s.src_input ~= nil) and not restore_fresh(now) then
+    clear_state()
+  end
+end
+
+local function touch_restore(now)
+  if now > 0 then prediction_cache.commit_time = now end
 end
 
 local function snapshot_words(ctx)
@@ -134,6 +154,7 @@ local function on_commit(ctx)
   s.panel = false
   s.escape_stage = 0
   s.escape_time = 0
+  s.commit_time = now_ms()
   if cand and cand.type == TAG_PREDICTION then
     local words = snapshot_words(ctx)
     s.words = words or s.words
@@ -150,6 +171,7 @@ end
 local function on_update(ctx)
   local s = prediction_cache
   if s.restoring then return end
+  expire_restore(now_ms())
   if ctx.input ~= "" then
     clear_state()
     return
@@ -224,9 +246,10 @@ local function prediction_restore_processor_func(key, env)
   if prediction_cache.bypass then return K_NOOP end
   local ctx = env.engine.context
   local code = key.keycode
-  local kind = panel_kind(ctx)
   local s = prediction_cache
   local now = now_ms()
+  expire_restore(now)
+  local kind = panel_kind(ctx)
   if s.escape_stage > 0 and s.escape_time > 0 and now > s.escape_time
       and now - s.escape_time > BURST_MS then
     clear_state()
@@ -244,6 +267,7 @@ local function prediction_restore_processor_func(key, env)
         finish_input(ctx)
       else
         hold_placeholder(ctx)
+        touch_restore(now)
       end
       reset_predictor(env)
       return K_ACCEPTED
@@ -259,6 +283,7 @@ local function prediction_restore_processor_func(key, env)
         s.escape_stage = 0
         s.escape_time = 0
         restore_panel(ctx, 4)
+        touch_restore(now)
         reset_predictor(env)
         return K_ACCEPTED
       end
@@ -270,6 +295,7 @@ local function prediction_restore_processor_func(key, env)
       if s.src_input then
         s.escape_stage = 0
         s.escape_time = 0
+        touch_restore(now)
         return K_ACCEPTED
       end
       s.escape_stage = 0
@@ -291,6 +317,7 @@ local function prediction_restore_processor_func(key, env)
       if s.words then
         restore_panel(ctx, 4)
         if clover_ai_note_delete then clover_ai_note_delete() end
+        touch_restore(now)
         reset_predictor(env)
         return K_REJECTED
       end
@@ -301,6 +328,7 @@ local function prediction_restore_processor_func(key, env)
         if clover_ai_note_delete then clover_ai_note_delete() end
         s.escape_stage = 2
         s.escape_time = now
+        touch_restore(now)
         if s.remaining <= 0 then
           -- 清空占位让宿主删掉最后一个字，尾部 Escape 再恢复编码
           local comp = ctx.composition
@@ -321,6 +349,7 @@ local function prediction_restore_processor_func(key, env)
       restore_panel(ctx, 4)
       if clover_ai_note_delete then clover_ai_note_delete() end
       s.escape_time = now
+      touch_restore(now)
       reset_predictor(env)
       return K_REJECTED
     end
@@ -331,6 +360,7 @@ local function prediction_restore_processor_func(key, env)
       if clover_ai_note_delete then clover_ai_note_delete() end
       s.escape_stage = 2
       s.escape_time = now
+      touch_restore(now)
       reset_predictor(env)
       if s.remaining > 0 then
         -- 恢复真正的联想面板：下一次删除才会被仓识别为联想模式并删掉宿主文字
