@@ -13,7 +13,7 @@ local prediction_cache = {
   escape_time = 0,  -- 上一次删除序列按键的毫秒时间戳
   src_input = nil,  -- 拼音词上屏前的编码，删完后恢复候选
   remaining = 0,    -- 拼音词上屏内容还剩几个字没被删掉
-  commit_time = 0,  -- 最近一次上屏时间，删除恢复只在上屏后 1 秒内生效
+  commit_time = 0,  -- 最近一次上屏时间，删除恢复只在上屏后 2 秒内生效
   bypass = false,
 }
 
@@ -28,7 +28,7 @@ local K_REJECTED = 0
 local K_ACCEPTED = 1
 local K_NOOP = 2
 local BURST_MS = 150
-local RESTORE_WINDOW_MS = 1000
+local RESTORE_WINDOW_MS = 2000
 local PREDICTION_SNAPSHOT_MAX = 50
 
 local function now_ms()
